@@ -14,7 +14,8 @@ export enum XWAPaths {
 	xwa2_newsletter_demote = 'xwa2_newsletter_demote',
 	xwa2_newsletter_delete_v2 = 'xwa2_newsletter_delete_v2',
 	xwa2_fetch_account_reachout_timelock = 'xwa2_fetch_account_reachout_timelock',
-	xwa2_message_capping_info = 'xwa2_message_capping_info'
+	xwa2_message_capping_info = 'xwa2_message_capping_info',
+	xwa2_fetch_wa_users = 'xwa2_fetch_wa_users'
 }
 
 export enum QueryIds {
@@ -31,8 +32,17 @@ export enum QueryIds {
 	DEMOTE = '6551828931592903',
 	DELETE = '30062808666639665',
 	REACHOUT_TIMELOCK = '23983697327930364',
-	MESSAGE_CAPPING_INFO = '24503548349331633'
+	MESSAGE_CAPPING_INFO = '24503548349331633',
+	// Android `FetchUserPictureInfo`; rotates with app versions, see WA_GRAPHQL_MEX_IDS.
+	USER_PICTURE_INFO = '25816959087973107'
 }
+
+/** Picture state of one user from the MEX `FetchUserPictureInfo` query. */
+export type WAUserPictureInfo =
+	| { status: 'found'; url: string; directPath?: string; id?: string; type?: string }
+	| { status: 'no_picture' }
+	| { status: 'not_authorized' }
+	| { status: 'unknown' }
 export type NewsletterUpdate = {
 	name?: string
 	description?: string

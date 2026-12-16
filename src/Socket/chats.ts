@@ -23,9 +23,10 @@ import type {
     WAPrivacyMessagesValue,
     WAPrivacyOnlineValue,
     WAPrivacyValue,
-    WAReadReceiptsValue
+    WAReadReceiptsValue,
+    WAUserPictureInfo
 } from '../Types'
-import { ALL_WA_PATCH_NAMES } from '../Types'
+import { ALL_WA_PATCH_NAMES, QueryIds, XWAPaths } from '../Types'
 import type { QuickReplyAction } from '../Types/Bussines.js'
 import type { LabelActionBody } from '../Types/Label'
 import { SyncState } from '../Types/State'
@@ -62,6 +63,7 @@ import {
     S_WHATSAPP_NET
 } from '../WABinary'
 import { USyncQuery, USyncUser } from '../WAUSync'
+import { executeWMexQuery } from './mex'
 import { makeSocket } from './socket.js'
 
 export const buildProfilePictureQueryContent = (
@@ -74,6 +76,45 @@ export const buildProfilePictureQueryContent = (
 	}
 
 	return [picture]
+}
+
+/**
+ * Map one `picture_info` result of the MEX `FetchUserPictureInfo` query.
+ * The server answers a redirect-style `XWA2PictureURL` when the viewer may see
+ * the picture and an `XWA2ResponseStatus` with `EMPTY` (no picture set) or
+ * `NOT_ALLOWED` (privacy, or the number is not on WhatsApp) otherwise.
+ */
+export const parseUserPictureInfo = (info: unknown): WAUserPictureInfo => {
+	if (!info || typeof info !== 'object') {
+		return { status: 'unknown' }
+	}
+
+	const record = info as {
+		data?: unknown
+		direct_path?: unknown
+		id?: unknown
+		type?: unknown
+		status?: unknown
+	}
+
+	if (typeof record.data === 'string' && record.data.length > 0) {
+		return {
+			status: 'found',
+			url: record.data,
+			directPath: typeof record.direct_path === 'string' ? record.direct_path : undefined,
+			id: typeof record.id === 'string' ? record.id : undefined,
+			type: typeof record.type === 'string' ? record.type : undefined
+		}
+	}
+
+	switch (record.status) {
+		case 'EMPTY':
+			return { status: 'no_picture' }
+		case 'NOT_ALLOWED':
+			return { status: 'not_authorized' }
+		default:
+			return { status: 'unknown' }
+	}
 }
 
 export const makeChatsSocket = (config: SocketConfig) => {
@@ -744,47 +785,148 @@ export const makeChatsSocket = (config: SocketConfig) => {
 	)
 
 	/**
-	 * fetch the profile picture of a user/group
-	 * type = "preview" for a low res picture
-	 * type = "image for the high res picture"
+	 * Read a user's profile picture over the MEX GraphQL path instead of the
+	 * `w:profile:picture` IQ.
+	 *
+	 * The IQ is answered per session and a shadow-throttled session answers
+	 * `not-authorized` for pictures it is allowed to see; the GraphQL query is
+	 * served by a different backend and keeps answering, which makes it the
+	 * only reliable read while a session is throttled. It also tells `EMPTY`
+	 * (no picture) from `NOT_ALLOWED` (privacy), where the IQ can only say
+	 * `item-not-found` or `not-authorized`.
+	 *
+	 * Users only: groups, newsletters and broadcast JIDs have no MEX users row.
 	 */
-	const profilePictureUrl = async (jid: string, type: 'preview' | 'image' = 'preview', timeoutMs?: number) => {
-		// WA Web only includes tctoken for user JIDs (not groups/newsletters)
-		// and never for own profile pic (Chat model for self has no tcToken).
-		// Including tctoken for own JID causes the server to never respond.
+	const profilePictureInfo = async (jid: string): Promise<WAUserPictureInfo> => {
 		const normalizedJid = jidNormalizedUser(jid)
-		const isUserJid = isPnUser(normalizedJid) || isLidUser(normalizedJid)
+		if (!isPnUser(normalizedJid) && !isLidUser(normalizedJid)) {
+			return { status: 'unknown' }
+		}
+
 		const me = authState.creds.me
 		const isSelf =
 			me && (normalizedJid === jidNormalizedUser(me.id) || (me.lid && normalizedJid === jidNormalizedUser(me.lid)))
-		let tcTokenContent: BinaryNode[] | undefined
 
-		if (serverProps.profilePicPrivacyToken && isUserJid && !isSelf) {
-			// Only attach a tctoken we already know about — resolving the PN→LID mapping over
-			// USync just to decorate a profile-picture read is a suspected ban vector.
-			tcTokenContent = await buildTcTokenFromJid({
+		// Same privacy token the IQ path attaches, so contacts-only pictures
+		// whose token we already hold keep resolving.
+		const queryInput: Record<string, unknown> = { jid: normalizedJid }
+		if (serverProps.profilePicPrivacyToken && !isSelf) {
+			const tcTokenContent = await buildTcTokenFromJid({
 				authState,
 				jid: normalizedJid,
 				getLIDForPN: getKnownLIDForPN
 			})
+			const tokenNode = tcTokenContent?.find(node => node.tag === 'tctoken')
+			if (tokenNode?.content instanceof Uint8Array) {
+				queryInput.privacy_token = {
+					tctoken: Buffer.from(tokenNode.content).toString('base64'),
+					timestamp: tokenNode.attrs.t
+				}
+			}
 		}
 
-		jid = jidNormalizedUser(jid)
-		const result = await query(
-			{
-				tag: 'iq',
-				attrs: {
-					target: jid,
-					to: S_WHATSAPP_NET,
-					type: 'get',
-					xmlns: 'w:profile:picture'
-				},
-				content: buildProfilePictureQueryContent(type, tcTokenContent)
-			},
-			timeoutMs
+		const users = await executeWMexQuery<
+			{ picture_info?: unknown }[] | undefined
+		>(
+			{ input: { query_input: [queryInput], telemetry: { context: 'INTERACTIVE' } } },
+			QueryIds.USER_PICTURE_INFO,
+			XWAPaths.xwa2_fetch_wa_users,
+			query,
+			generateMessageTag
 		)
-		const child = getBinaryNodeChild(result, 'picture')
-		return child?.attrs?.url
+
+		return parseUserPictureInfo(Array.isArray(users) ? users[0]?.picture_info : undefined)
+	}
+
+	/**
+	 * fetch the profile picture of a user/group
+	 * type = "preview" for a low res picture
+	 * type = "image for the high res picture"
+	 *
+	 * `PROFILE_PIC_MEX_MODE` decides whether the MEX path is used:
+	 *  - `off` (default): the IQ only, unchanged behaviour.
+	 *  - `shadow`: the IQ answers; on `not-authorized` the MEX query runs too
+	 *    and logs whether it would have recovered the picture. Never throws.
+	 *  - `on`: MEX answers first; the IQ is the fallback when MEX errors or
+	 *    cannot parse, so an unsupported JID or a rotated doc id still works.
+	 */
+	const profilePictureUrl = async (jid: string, type: 'preview' | 'image' = 'preview', timeoutMs?: number) => {
+		const mexMode = (process.env.PROFILE_PIC_MEX_MODE ?? 'off').trim().toLowerCase()
+
+		const viaIq = async () => {
+			// WA Web only includes tctoken for user JIDs (not groups/newsletters)
+			// and never for own profile pic (Chat model for self has no tcToken).
+			// Including tctoken for own JID causes the server to never respond.
+			const normalizedJid = jidNormalizedUser(jid)
+			const isUserJid = isPnUser(normalizedJid) || isLidUser(normalizedJid)
+			const me = authState.creds.me
+			const isSelf =
+				me &&
+				(normalizedJid === jidNormalizedUser(me.id) || (me.lid && normalizedJid === jidNormalizedUser(me.lid)))
+			let tcTokenContent: BinaryNode[] | undefined
+
+			if (serverProps.profilePicPrivacyToken && isUserJid && !isSelf) {
+				// Only attach a tctoken we already know about — resolving the PN→LID mapping over
+				// USync just to decorate a profile-picture read is a suspected ban vector.
+				tcTokenContent = await buildTcTokenFromJid({
+					authState,
+					jid: normalizedJid,
+					getLIDForPN: getKnownLIDForPN
+				})
+			}
+
+			jid = jidNormalizedUser(jid)
+			const result = await query(
+				{
+					tag: 'iq',
+					attrs: {
+						target: jid,
+						to: S_WHATSAPP_NET,
+						type: 'get',
+						xmlns: 'w:profile:picture'
+					},
+					content: buildProfilePictureQueryContent(type, tcTokenContent)
+				},
+				timeoutMs
+			)
+			const child = getBinaryNodeChild(result, 'picture')
+			return child?.attrs?.url
+		}
+
+		if (mexMode === 'on' || mexMode === 'shadow') {
+			let info: WAUserPictureInfo = { status: 'unknown' }
+			try {
+				info = await profilePictureInfo(jid)
+			} catch (err: any) {
+				logger.debug({ jid, err: err?.message }, 'mex profile picture lookup failed')
+			}
+
+			if (mexMode === 'on') {
+				if (info.status === 'found') return info.url
+				if (info.status === 'no_picture') {
+					throw new Boom('item-not-found', { statusCode: 404, data: 404 })
+				}
+
+				if (info.status === 'not_authorized') {
+					throw new Boom('not-authorized', { statusCode: 401, data: 401 })
+				}
+			}
+		}
+
+		const url = await viaIq()
+
+		if (mexMode === 'shadow' && !url) {
+			try {
+				const info = await profilePictureInfo(jid)
+				if (info.status === 'found') {
+					logger.debug({ jid }, 'mex profile picture would have recovered an IQ miss')
+				}
+			} catch (err: any) {
+				logger.debug({ jid, err: err?.message }, 'mex shadow profile picture lookup failed')
+			}
+		}
+
+		return url
 	}
 
 	const createCallLink = async (type: 'audio' | 'video', event?: { startTime: number }, timeoutMs?: number) => {
@@ -1499,6 +1641,7 @@ export const makeChatsSocket = (config: SocketConfig) => {
 		sendPresenceUpdate,
 		presenceSubscribe,
 		profilePictureUrl,
+		profilePictureInfo,
 		fetchBlocklist,
 		fetchStatus,
 		fetchDisappearingDuration,
