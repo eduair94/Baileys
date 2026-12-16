@@ -843,18 +843,6 @@ export const makeChatsSocket = (config: SocketConfig) => {
 	 * type = "preview" for a low res picture
 	 * type = "image for the high res picture"
 	 *
-	 * `PROFILE_PIC_MEX_MODE` decides whether the MEX path is used:
-	 *  - `off` (default): the IQ only, unchanged behaviour.
-	 *  - `shadow`: the IQ answers; on `not-authorized` the MEX query runs too
-	 *    and logs whether it would have recovered the picture. Never throws.
-	 *  - `on`: MEX answers first; the IQ is the fallback when MEX errors or
-	 *    cannot parse, so an unsupported JID or a rotated doc id still works.
-	 */
-	/**
-	 * fetch the profile picture of a user/group
-	 * type = "preview" for a low res picture
-	 * type = "image for the high res picture"
-	 *
 	 * Always the `w:profile:picture` IQ. Consumers that want to survive a
 	 * shadow-throttled session call {@link profilePictureInfo} first and treat
 	 * `not_authorized` / `no_picture` as terminal.
