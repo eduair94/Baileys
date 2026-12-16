@@ -850,83 +850,52 @@ export const makeChatsSocket = (config: SocketConfig) => {
 	 *  - `on`: MEX answers first; the IQ is the fallback when MEX errors or
 	 *    cannot parse, so an unsupported JID or a rotated doc id still works.
 	 */
+	/**
+	 * fetch the profile picture of a user/group
+	 * type = "preview" for a low res picture
+	 * type = "image for the high res picture"
+	 *
+	 * Always the `w:profile:picture` IQ. Consumers that want to survive a
+	 * shadow-throttled session call {@link profilePictureInfo} first and treat
+	 * `not_authorized` / `no_picture` as terminal.
+	 */
 	const profilePictureUrl = async (jid: string, type: 'preview' | 'image' = 'preview', timeoutMs?: number) => {
-		const mexMode = (process.env.PROFILE_PIC_MEX_MODE ?? 'off').trim().toLowerCase()
+		// WA Web only includes tctoken for user JIDs (not groups/newsletters)
+		// and never for own profile pic (Chat model for self has no tcToken).
+		// Including tctoken for own JID causes the server to never respond.
+		const normalizedJid = jidNormalizedUser(jid)
+		const isUserJid = isPnUser(normalizedJid) || isLidUser(normalizedJid)
+		const me = authState.creds.me
+		const isSelf =
+			me && (normalizedJid === jidNormalizedUser(me.id) || (me.lid && normalizedJid === jidNormalizedUser(me.lid)))
+		let tcTokenContent: BinaryNode[] | undefined
 
-		const viaIq = async () => {
-			// WA Web only includes tctoken for user JIDs (not groups/newsletters)
-			// and never for own profile pic (Chat model for self has no tcToken).
-			// Including tctoken for own JID causes the server to never respond.
-			const normalizedJid = jidNormalizedUser(jid)
-			const isUserJid = isPnUser(normalizedJid) || isLidUser(normalizedJid)
-			const me = authState.creds.me
-			const isSelf =
-				me &&
-				(normalizedJid === jidNormalizedUser(me.id) || (me.lid && normalizedJid === jidNormalizedUser(me.lid)))
-			let tcTokenContent: BinaryNode[] | undefined
+		if (serverProps.profilePicPrivacyToken && isUserJid && !isSelf) {
+			// Only attach a tctoken we already know about — resolving the PN→LID mapping over
+			// USync just to decorate a profile-picture read is a suspected ban vector.
+			tcTokenContent = await buildTcTokenFromJid({
+				authState,
+				jid: normalizedJid,
+				getLIDForPN: getKnownLIDForPN
+			})
+		}
 
-			if (serverProps.profilePicPrivacyToken && isUserJid && !isSelf) {
-				// Only attach a tctoken we already know about — resolving the PN→LID mapping over
-				// USync just to decorate a profile-picture read is a suspected ban vector.
-				tcTokenContent = await buildTcTokenFromJid({
-					authState,
-					jid: normalizedJid,
-					getLIDForPN: getKnownLIDForPN
-				})
-			}
-
-			jid = jidNormalizedUser(jid)
-			const result = await query(
-				{
-					tag: 'iq',
-					attrs: {
-						target: jid,
-						to: S_WHATSAPP_NET,
-						type: 'get',
-						xmlns: 'w:profile:picture'
-					},
-					content: buildProfilePictureQueryContent(type, tcTokenContent)
+		jid = jidNormalizedUser(jid)
+		const result = await query(
+			{
+				tag: 'iq',
+				attrs: {
+					target: jid,
+					to: S_WHATSAPP_NET,
+					type: 'get',
+					xmlns: 'w:profile:picture'
 				},
-				timeoutMs
-			)
-			const child = getBinaryNodeChild(result, 'picture')
-			return child?.attrs?.url
-		}
-
-		if (mexMode === 'on' || mexMode === 'shadow') {
-			let info: WAUserPictureInfo = { status: 'unknown' }
-			try {
-				info = await profilePictureInfo(jid)
-			} catch (err: any) {
-				logger.debug({ jid, err: err?.message }, 'mex profile picture lookup failed')
-			}
-
-			if (mexMode === 'on') {
-				if (info.status === 'found') return info.url
-				if (info.status === 'no_picture') {
-					throw new Boom('item-not-found', { statusCode: 404, data: 404 })
-				}
-
-				if (info.status === 'not_authorized') {
-					throw new Boom('not-authorized', { statusCode: 401, data: 401 })
-				}
-			}
-		}
-
-		const url = await viaIq()
-
-		if (mexMode === 'shadow' && !url) {
-			try {
-				const info = await profilePictureInfo(jid)
-				if (info.status === 'found') {
-					logger.debug({ jid }, 'mex profile picture would have recovered an IQ miss')
-				}
-			} catch (err: any) {
-				logger.debug({ jid, err: err?.message }, 'mex shadow profile picture lookup failed')
-			}
-		}
-
-		return url
+				content: buildProfilePictureQueryContent(type, tcTokenContent)
+			},
+			timeoutMs
+		)
+		const child = getBinaryNodeChild(result, 'picture')
+		return child?.attrs?.url
 	}
 
 	const createCallLink = async (type: 'audio' | 'video', event?: { startTime: number }, timeoutMs?: number) => {
