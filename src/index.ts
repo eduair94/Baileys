@@ -7,6 +7,10 @@ export * from './Defaults/index'
 export * from './WABinary/index'
 export * from './WAM/index'
 export * from './WAUSync/index'
+// Consumers that probe a persisted-query doc_id before adopting it (see
+// setUserPictureInfoQueryId) need the same helper the sockets send, so the
+// probe cannot drift from the real wire query.
+export { executeWMexQuery } from './Socket/mex'
 
 export type WASocket = ReturnType<typeof makeWASocket>
 export { makeWASocket }
