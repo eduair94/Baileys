@@ -134,7 +134,7 @@ describe('lookupContactsMex', () => {
 		expect(variables).toEqual(buildContactMexVariables([a]))
 	})
 
-	it('returns registered rows, drops junk, de-duplicates and hands LIDs back', async () => {
+	it('returns registered rows, de-duplicates and hands LIDs and unreadable inputs back', async () => {
 		const { deps, sent } = fakeQuery(() => rowsAnswer([reachable(a), null]))
 		const out = await lookupContactsMex(deps, [
 			a,
@@ -148,7 +148,7 @@ describe('lookupContactsMex', () => {
 		expect(sent[0]!.variables.input.query_input).toEqual([{ jid: a }, { jid: b }])
 		expect(out).toEqual({
 			rows: [{ jid: a, exists: true }],
-			unresolved: ['99@lid'],
+			unresolved: ['garbage', '99@lid'],
 			queryId: QueryIds.CONTACT_MEX,
 			usedFallback: false
 		})
@@ -156,7 +156,10 @@ describe('lookupContactsMex', () => {
 
 	it('sends nothing when no input is a phone number', async () => {
 		const { deps, query } = fakeQuery(() => rowsAnswer([]))
-		expect(await lookupContactsMex(deps, ['junk', '1@lid'])).toMatchObject({ rows: [], unresolved: ['1@lid'] })
+		expect(await lookupContactsMex(deps, ['junk', ' 1@lid', '', 42 as unknown as string])).toMatchObject({
+			rows: [],
+			unresolved: ['junk', '1@lid']
+		})
 		expect(query).not.toHaveBeenCalled()
 	})
 

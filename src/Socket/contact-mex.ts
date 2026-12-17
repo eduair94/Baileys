@@ -27,7 +27,7 @@ export type ContactMexInput =
 	| { kind: 'pn'; jid: string }
 	/** Not a phone number MEX can answer for (LID, hosted, other server): ask the classic query. */
 	| { kind: 'other'; input: string }
-	/** Unreadable: no query can register it, so it is simply absent. */
+	/** Not a phone spelling MEX can be asked about (the classic query gets it). */
 	| { kind: 'invalid' }
 
 /**
@@ -164,8 +164,15 @@ export const lookupContactsMex = async (
 	const unresolved: string[] = []
 	for (const input of inputs) {
 		const read = readContactMexInput(input)
-		if (read.kind === 'pn') pn.add(read.jid)
-		else if (read.kind === 'other' && !unresolved.includes(read.input)) unresolved.push(read.input)
+		if (read.kind === 'pn') {
+			pn.add(read.jid)
+			continue
+		}
+
+		// LIDs and spellings MEX cannot take go back to the caller's classic
+		// query, which sees exactly what it saw before the bypass.
+		const back = read.kind === 'other' ? read.input : typeof input === 'string' ? input.trim() : ''
+		if (back && !unresolved.includes(back)) unresolved.push(back)
 	}
 
 	const result: ContactMexLookup = { rows: [], unresolved, queryId: getContactMexQueryId(), usedFallback: false }
