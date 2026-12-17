@@ -11,6 +11,17 @@ export * from './WAUSync/index'
 // setUserPictureInfoQueryId) need the same helper the sockets send, so the
 // probe cannot drift from the real wire query.
 export { executeWMexQuery } from './Socket/mex'
+// Same reason for the existence query: a UsyncQuery doc_id probe builds and
+// reads the query with the functions onWhatsAppMex uses.
+export {
+	buildContactMexVariables,
+	CONTACT_MEX_MAX_BATCH,
+	type ContactMexInput,
+	type ContactMexLookup,
+	type ContactMexResolution,
+	readContactMexInput,
+	resolveContactMexRows
+} from './Socket/contact-mex'
 
 export type WASocket = ReturnType<typeof makeWASocket>
 export { makeWASocket }

@@ -60,6 +60,7 @@ import {
 import { BinaryInfo } from '../WAM/BinaryInfo.js'
 import { USyncQuery, USyncUser } from '../WAUSync/'
 import { WebSocketClient } from './Client'
+import { lookupContactsMex } from './contact-mex.js'
 import { executeWMexQuery } from './mex.js'
 
 /**
@@ -365,6 +366,23 @@ export const makeSocket = (config: SocketConfig) => {
 
 		return output
 	}
+
+	/**
+	 * Existence check over the MEX `UsyncQuery` (reachability protocol), with
+	 * the details a consumer needs to fall back safely: `unresolved` lists the
+	 * inputs MEX could not decide (LIDs, contradictory rows), and
+	 * `queryId`/`usedFallback` say which doc_id answered. See `contact-mex.ts`.
+	 */
+	const lookupOnWhatsAppMex = (phoneNumbers: string[], options?: { timeoutMs?: number }) =>
+		lookupContactsMex({ query, generateMessageTag, logger }, phoneNumbers, options)
+
+	/**
+	 * Same contract as {@link onWhatsApp} (only registered JIDs come back) over
+	 * the MEX backend. Inputs MEX cannot decide are left out: callers that need
+	 * a definitive answer for every input use {@link lookupOnWhatsAppMex}.
+	 * Phone numbers only; LIDs are not answered here.
+	 */
+	const onWhatsAppMex = async (...phoneNumber: string[]) => (await lookupOnWhatsAppMex(phoneNumber)).rows
 
 	const pnFromLIDUSync = async (jids: string[]): Promise<LIDMapping[] | undefined> => {
 		const usyncQuery = new USyncQuery().withLIDProtocol().withContext('background')
@@ -1361,6 +1379,8 @@ export const makeSocket = (config: SocketConfig) => {
 		sendWAMBuffer,
 		executeUSyncQuery,
 		onWhatsApp,
+		onWhatsAppMex,
+		lookupOnWhatsAppMex,
 		fetchAccountReachoutTimelock,
 		fetchNewChatMessageCap
 	}

@@ -33,6 +33,10 @@ export enum QueryIds {
 	DELETE = '30062808666639665',
 	REACHOUT_TIMELOCK = '23983697327930364',
 	MESSAGE_CAPPING_INFO = '24503548349331633',
+	// Android `UsyncQuery` with the MEX-only `reachability` protocol — the
+	// official client's own way of asking whether a number is registered,
+	// served by the MEX backend like FetchUserPictureInfo.
+	CONTACT_MEX = '29124469490552615',
 	// Android `FetchUserPictureInfo`; rotates with app versions, see WA_GRAPHQL_MEX_IDS.
 	// The id actually sent is getUserPictureInfoQueryId(): this value is only its default.
 	USER_PICTURE_INFO = '25816959087973107'
@@ -67,6 +71,71 @@ export const setUserPictureInfoQueryId = (id: string): string => {
 	userPictureInfoQueryId = id
 	return previous
 }
+
+// `UsyncQuery` doc_id: same rotation story as the picture id, but it also has
+// a second persisted id from the previous app generation that the server kept
+// answering (used once when the primary answers 400).
+export const CONTACT_MEX_FALLBACK_QUERY_ID = '38635300486116501'
+let contactMexQueryId: string = QueryIds.CONTACT_MEX
+
+/** The `UsyncQuery` doc_id sent by `onWhatsAppMex`. */
+export const getContactMexQueryId = (): string => contactMexQueryId
+
+/** Replace the `UsyncQuery` doc_id process-wide; returns the previous id. */
+export const setContactMexQueryId = (id: string): string => {
+	if (!isValidMexQueryId(id)) {
+		throw new TypeError('UsyncQuery doc_id must be 5-20 digits')
+	}
+
+	const previous = contactMexQueryId
+	contactMexQueryId = id
+	return previous
+}
+
+/** One row of the MEX `UsyncQuery` answer, only the parts existence needs. */
+export type WAContactMexUser = {
+	jid?: string | null
+	country_code?: string | null
+	reachability_info?: { is_reachable?: boolean | null; status?: string | null } | null
+	username_info?: { status?: string | null } | null
+}
+
+/**
+ * What one `xwa2_fetch_wa_users` row says about a number:
+ * - `exists`: `reachability_info.is_reachable === true`, the explicit answer.
+ * - `absent`: no row, or a negative reachability answer (`is_reachable === false`,
+ *   `NOT_ALLOWED`, or no reachability block) with nothing contradicting it.
+ * - `unknown`: the row contradicts itself (negative reachability but a
+ *   `country_code` or a `NO_CHANGE` username, which only registered users
+ *   carry) or carries a reachability status this parser does not know. The
+ *   caller must ask another source; the parser never turns doubt into an answer.
+ *
+ * `about_status_info` is not read: it is NOT_ALLOWED for ordinary existing users.
+ */
+export type ContactMexVerdict = 'exists' | 'absent' | 'unknown'
+
+/** Reachability statuses that mean "no account" (verified on live sessions). */
+const ABSENT_REACHABILITY_STATUSES = new Set(['NOT_ALLOWED'])
+
+export const mexUserVerdict = (user: WAContactMexUser | null | undefined): ContactMexVerdict => {
+	if (!user || typeof user !== 'object') return 'absent'
+
+	const reachability = user.reachability_info
+	if (reachability?.is_reachable === true) return 'exists'
+
+	const corroborated = !!user.country_code || user.username_info?.status === 'NO_CHANGE'
+	const status = reachability?.status
+	const knownNegative =
+		reachability?.is_reachable === false ||
+		!reachability ||
+		(typeof status === 'string' && ABSENT_REACHABILITY_STATUSES.has(status))
+	if (!knownNegative) return 'unknown'
+	return corroborated ? 'unknown' : 'absent'
+}
+
+/** True only for an explicit `is_reachable === true` row. */
+export const isMexUserReachable = (user: WAContactMexUser | null | undefined): boolean =>
+	mexUserVerdict(user) === 'exists'
 
 /** Picture state of one user from the MEX `FetchUserPictureInfo` query. */
 export type WAUserPictureInfo =
