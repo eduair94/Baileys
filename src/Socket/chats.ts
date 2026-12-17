@@ -26,7 +26,7 @@ import type {
     WAReadReceiptsValue,
     WAUserPictureInfo
 } from '../Types'
-import { ALL_WA_PATCH_NAMES, QueryIds, XWAPaths } from '../Types'
+import { ALL_WA_PATCH_NAMES, getUserPictureInfoQueryId, XWAPaths } from '../Types'
 import type { QuickReplyAction } from '../Types/Bussines.js'
 import type { LabelActionBody } from '../Types/Label'
 import { SyncState } from '../Types/State'
@@ -829,7 +829,8 @@ export const makeChatsSocket = (config: SocketConfig) => {
 			{ picture_info?: unknown }[] | undefined
 		>(
 			{ input: { query_input: [queryInput], telemetry: { context: 'INTERACTIVE' } } },
-			QueryIds.USER_PICTURE_INFO,
+			// The adopted doc_id, not the enum: it rotates with app versions.
+			getUserPictureInfoQueryId(),
 			XWAPaths.xwa2_fetch_wa_users,
 			query,
 			generateMessageTag

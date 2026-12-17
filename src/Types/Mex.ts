@@ -34,7 +34,38 @@ export enum QueryIds {
 	REACHOUT_TIMELOCK = '23983697327930364',
 	MESSAGE_CAPPING_INFO = '24503548349331633',
 	// Android `FetchUserPictureInfo`; rotates with app versions, see WA_GRAPHQL_MEX_IDS.
+	// The id actually sent is getUserPictureInfoQueryId(): this value is only its default.
 	USER_PICTURE_INFO = '25816959087973107'
+}
+
+// A persisted-query doc_id is a plain decimal number. Anything else (spaces,
+// newlines, Unicode digits) would end up verbatim in the `query_id` attribute.
+const MEX_QUERY_ID_PATTERN = /^\d{5,20}$/
+
+export const isValidMexQueryId = (id: unknown): id is string => typeof id === 'string' && MEX_QUERY_ID_PATTERN.test(id)
+
+// The picture query's doc_id rotates with app versions while the rest of the
+// protocol stays put, so a consumer that learns the current id (and has
+// probed it) can swap it in without rebuilding the library. Process-wide on
+// purpose: every socket of the process talks to the same server.
+let userPictureInfoQueryId: string = QueryIds.USER_PICTURE_INFO
+
+/** The `FetchUserPictureInfo` doc_id sent by `profilePictureInfo`. */
+export const getUserPictureInfoQueryId = (): string => userPictureInfoQueryId
+
+/**
+ * Replace the `FetchUserPictureInfo` doc_id for every socket of this process.
+ * Returns the previous id, so a rollback is a second call with it. Throws a
+ * TypeError (and keeps the current id) unless `id` is 5-20 ASCII digits.
+ */
+export const setUserPictureInfoQueryId = (id: string): string => {
+	if (!isValidMexQueryId(id)) {
+		throw new TypeError('FetchUserPictureInfo doc_id must be 5-20 digits')
+	}
+
+	const previous = userPictureInfoQueryId
+	userPictureInfoQueryId = id
+	return previous
 }
 
 /** Picture state of one user from the MEX `FetchUserPictureInfo` query. */
