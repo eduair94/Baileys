@@ -64,6 +64,19 @@ import { lookupContactsMex } from './contact-mex.js'
 import { executeWMexQuery } from './mex.js'
 
 /**
+ * `executeUSyncQuery` gives `undefined` when no usable reply came (the query
+ * timed out, or the reply was not a result). `onWhatsApp` lists only registered
+ * numbers, so an empty list there would say "not on WhatsApp" for all of them.
+ */
+export const assertUSyncAnswer = <T>(result: T | undefined): T => {
+	if (!result) {
+		throw new Boom('USync query got no answer: connection timeout', { statusCode: DisconnectReason.timedOut })
+	}
+
+	return result
+}
+
+/**
  * Connects to WA servers and performs:
  * - simple queries (no retry mechanism, wait for connection establishment)
  * - listen to messages and emit events
@@ -347,21 +360,19 @@ export const makeSocket = (config: SocketConfig) => {
 		const output: { jid: string; exists: boolean }[] = []
 
 		if (usyncQuery.users.length > 0) {
-			const results = await executeUSyncQuery(usyncQuery)
-			if (results) {
-				const mapped = results.list.filter(a => !!a.contact).map(({ contact, id }) => ({ jid: id, exists: contact as boolean }))
-				output.push(...mapped)
-			}
+			const results = assertUSyncAnswer(await executeUSyncQuery(usyncQuery))
+			const mapped = results.list
+				.filter(a => !!a.contact)
+				.map(({ contact, id }) => ({ jid: id, exists: contact as boolean }))
+			output.push(...mapped)
 		}
 
 		if (lidQuery.users.length > 0) {
-			const lidResults = await executeUSyncQuery(lidQuery)
-			if (lidResults) {
-				const mapped = lidResults.list
-					.filter(a => !!a.lid)
-					.map(({ lid, id }) => ({ jid: id, exists: true, lid: lid as string }))
-				output.push(...mapped)
-			}
+			const lidResults = assertUSyncAnswer(await executeUSyncQuery(lidQuery))
+			const mapped = lidResults.list
+				.filter(a => !!a.lid)
+				.map(({ lid, id }) => ({ jid: id, exists: true, lid: lid as string }))
+			output.push(...mapped)
 		}
 
 		return output
@@ -661,7 +672,7 @@ export const makeSocket = (config: SocketConfig) => {
 					}
 				}
 			})
-		} catch(error) {
+		} catch (error) {
 			logger.error({ error }, 'error decoding frame')
 			end(new Boom('Decode frame error', { statusCode: DisconnectReason.badSession, data: { error } }))
 		}
